@@ -1,7 +1,7 @@
 // Capa de datos: Firestore (tiempo real, compartido) o localStorage (modo demo).
 import { firebaseConfig } from './config.js';
 
-const FB = 'https://www.gstatic.com/firebasejs/10.12.2/';
+const FB = './vendor/'; // SDK Firebase 10.12.2 copiado localmente (funciona sin CDN)
 
 function uid() {
   return Math.random().toString(36).slice(2, 8) + Date.now().toString(36).slice(-4);
