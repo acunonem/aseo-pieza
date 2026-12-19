@@ -8,7 +8,7 @@ const DOW = ['Lu', 'Ma', 'Mi', 'Ju', 'Vi', 'Sá', 'Do'];
 const DOW_LONG = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
 const MONTHS = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
 const TYPE = { bano: { label: 'Baño', icon: '🚽' }, pieza: { label: 'Pieza', icon: '🧹' } };
-const money = (n) => 'US$' + new Intl.NumberFormat('es-CL', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Math.round((n || 0) * 100) / 100);
+const money = (n) => { const v = Math.round((n || 0) * 100) / 100; return (v < 0 ? '-' : '') + 'US$' + new Intl.NumberFormat('es-CL', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Math.abs(v)); };
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 // ---------- Estado ----------
@@ -397,7 +397,7 @@ function purchaseSheet(supplyId) {
     <form data-form="buy" class="stack">
       <label>¿Qué compraste?<input name="desc" list="suplist" required maxlength="60" value="${esc(S.supplies.find((s) => s.id === supplyId)?.name || '')}" placeholder="Ej: Papel higiénico x12"></label>
       <datalist id="suplist">${S.supplies.map((s) => `<option value="${esc(s.name)}">`).join('')}</datalist>
-      <label>Monto (USD)<input name="amount" type="number" inputmode="decimal" min="0.01" step="0.01" required placeholder="12.50"></label>
+      <label>Monto (USD)<input name="amount" type="text" inputmode="decimal" autocomplete="off" required pattern="\\s*\\d+([.,]\\d{1,2})?\\s*" title="Ej: 12,50" placeholder="12,50"></label>
       <label>Pagó<select name="by">${ms.map((m) => `<option value="${m.id}" ${m.id === S.me ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select></label>
       <fieldset><legend>Dividir entre</legend>${ms.map((m) => `<label class="ck"><input type="checkbox" name="among" value="${m.id}" checked> ${esc(m.name)}</label>`).join('')}</fieldset>
       <label>Fecha<input name="date" type="date" value="${t}" max="${t}"></label>
@@ -507,7 +507,7 @@ document.addEventListener('submit', async (e) => {
       const among = fd.getAll('among'); if (!among.length) { toast('Elige al menos una persona'); btn.disabled = false; btn.textContent = 'Guardar'; return; }
       const file = fd.get('receipt');
       const desc = fd.get('desc').trim();
-      const id = await S.store.add('purchases', { kind: 'purchase', desc, amount: Math.round(Number(String(fd.get('amount')).replace(',', '.')) * 100) / 100, by: fd.get('by'), among, date: fd.get('date') || P.today(), ts: Date.now(), hasReceipt: !!(file && file.size) });
+      const id = await S.store.add('purchases', { kind: 'purchase', desc, amount: Math.round(Number(String(fd.get('amount')).trim().replace(',', '.')) * 100) / 100, by: fd.get('by'), among, date: fd.get('date') || P.today(), ts: Date.now(), hasReceipt: !!(file && file.size) });
       if (file && file.size) await S.store.set('receipts', id, { data: await compress(file, 1100, 0.6) }, false);
       const sup = S.supplies.find((s) => s.name.toLowerCase() === desc.toLowerCase());
       if (sup) await S.store.set('supplies', sup.id, { missing: false });
