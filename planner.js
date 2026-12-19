@@ -102,22 +102,22 @@ export function balances(members, purchases) {
   return b;
 }
 
-// Transferencias mínimas para dejar todos los saldos en cero.
+// Transferencias mínimas para dejar todos los saldos en cero (calcula en centavos).
 export function settle(bal) {
   const deb = [], cred = [];
   Object.entries(bal).forEach(([id, v]) => {
-    const r = Math.round(v);
-    if (r < -1) deb.push({ id, v: -r }); else if (r > 1) cred.push({ id, v: r });
+    const c = Math.round(v * 100);
+    if (c < 0) deb.push({ id, v: -c }); else if (c > 0) cred.push({ id, v: c });
   });
   deb.sort((a, b) => b.v - a.v); cred.sort((a, b) => b.v - a.v);
   const t = [];
   let i = 0, j = 0;
   while (i < deb.length && j < cred.length) {
     const x = Math.min(deb[i].v, cred[j].v);
-    if (x > 0) t.push({ from: deb[i].id, to: cred[j].id, amount: x });
+    if (x > 1) t.push({ from: deb[i].id, to: cred[j].id, amount: x / 100 }); // ignora diferencias de 1 centavo por redondeo
     deb[i].v -= x; cred[j].v -= x;
-    if (deb[i].v <= 1) i++;
-    if (cred[j].v <= 1) j++;
+    if (deb[i].v === 0) i++;
+    if (cred[j].v === 0) j++;
   }
   return t;
 }

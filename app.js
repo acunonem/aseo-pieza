@@ -8,7 +8,7 @@ const DOW = ['Lu', 'Ma', 'Mi', 'Ju', 'Vi', 'Sá', 'Do'];
 const DOW_LONG = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
 const MONTHS = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
 const TYPE = { bano: { label: 'Baño', icon: '🚽' }, pieza: { label: 'Pieza', icon: '🧹' } };
-const clp = (n) => new Intl.NumberFormat('es-CL', { style: 'currency', currency: 'CLP', maximumFractionDigits: 0 }).format(Math.round(n || 0));
+const money = (n) => 'US$' + new Intl.NumberFormat('es-CL', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Math.round((n || 0) * 100) / 100);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 // ---------- Estado ----------
@@ -216,7 +216,7 @@ function viewHome() {
 
   <section class="card"><h3>Insumos que faltan</h3>
     ${missing.length ? `<div class="tags">${missing.map((s) => `<button class="tag" data-act="buy" data-supply="${s.id}">${esc(s.name)}</button>`).join('')}</div>
-    ${buyer ? `<p class="buyer">${avatar(buyer, 24)} Le toca comprar a <b>${esc(buyer.name)}</b> <span class="muted small">(saldo ${clp(bal[buyer.id])})</span></p>` : ''}
+    ${buyer ? `<p class="buyer">${avatar(buyer, 24)} Le toca comprar a <b>${esc(buyer.name)}</b> <span class="muted small">(saldo ${money(bal[buyer.id])})</span></p>` : ''}
     <button class="primary block" data-act="buy">Registrar compra</button>`
     : `<p class="muted">No falta nada. Marca lo que se acabe en <a href="#" data-act="go-ins">Insumos</a>.</p>`}
   </section>
@@ -306,13 +306,13 @@ function viewSupplies() {
     <form class="addrow" data-form="sup"><input name="n" placeholder="Agregar insumo" maxlength="40"><button class="sm primary">+</button></form>
   </section>
   <section class="card"><h3>Saldos</h3>
-    ${active().map((m) => `<div class="bal">${avatar(m, 24)}<span class="bn">${esc(m.name)}</span><b class="${bal[m.id] < -1 ? 'neg' : bal[m.id] > 1 ? 'pos' : ''}">${bal[m.id] > 0 ? '+' : ''}${clp(bal[m.id])}</b></div>`).join('')}
-    <p class="muted small">Positivo: le deben. Negativo: debe. Gasto total: ${clp(total)}.</p>
+    ${active().map((m) => `<div class="bal">${avatar(m, 24)}<span class="bn">${esc(m.name)}</span><b class="${bal[m.id] < -0.005 ? 'neg' : bal[m.id] > 0.005 ? 'pos' : ''}">${bal[m.id] > 0 ? '+' : ''}${money(bal[m.id])}</b></div>`).join('')}
+    <p class="muted small">Positivo: le deben. Negativo: debe. Gasto total: ${money(total)}.</p>
     <button class="block" data-act="settle">Liquidar cuentas</button></section>
   <section class="card"><h3>Historial de compras</h3>
     ${hist.map((p) => `<div class="pur"><div><b>${p.kind === 'transfer' ? `💸 ${nameOf(p.by)} → ${nameOf(p.among?.[0])}` : esc(p.desc)}</b>
       <div class="muted small">${p.kind === 'transfer' ? 'Pago de deuda' : nameOf(p.by)} · ${p.date ? dayLabel(p.date) : ''}</div></div>
-      <div class="pr"><b>${clp(p.amount)}</b>${p.hasReceipt ? `<button class="link" data-act="receipt" data-id="${p.id}">Boleta</button>` : ''}
+      <div class="pr"><b>${money(p.amount)}</b>${p.hasReceipt ? `<button class="link" data-act="receipt" data-id="${p.id}">Boleta</button>` : ''}
       <button class="link" data-act="pur-del" data-id="${p.id}">Borrar</button></div></div>`).join('') || '<p class="muted small">Sin compras todavía.</p>'}
   </section>`;
 }
@@ -397,7 +397,7 @@ function purchaseSheet(supplyId) {
     <form data-form="buy" class="stack">
       <label>¿Qué compraste?<input name="desc" list="suplist" required maxlength="60" value="${esc(S.supplies.find((s) => s.id === supplyId)?.name || '')}" placeholder="Ej: Papel higiénico x12"></label>
       <datalist id="suplist">${S.supplies.map((s) => `<option value="${esc(s.name)}">`).join('')}</datalist>
-      <label>Monto (CLP)<input name="amount" type="number" inputmode="numeric" min="1" step="1" required placeholder="5990"></label>
+      <label>Monto (USD)<input name="amount" type="number" inputmode="decimal" min="0.01" step="0.01" required placeholder="12.50"></label>
       <label>Pagó<select name="by">${ms.map((m) => `<option value="${m.id}" ${m.id === S.me ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select></label>
       <fieldset><legend>Dividir entre</legend>${ms.map((m) => `<label class="ck"><input type="checkbox" name="among" value="${m.id}" checked> ${esc(m.name)}</label>`).join('')}</fieldset>
       <label>Fecha<input name="date" type="date" value="${t}" max="${t}"></label>
@@ -412,7 +412,7 @@ function settleSheet() {
   sheet(`<h3>Liquidar cuentas</h3>
     ${tr.length ? `<p class="muted small">Con estas transferencias todos quedan en cero. Marca cada una cuando se pague.</p>
     ${tr.map((x) => `<div class="pur"><div>${avatar(member(x.from), 24)} <b>${nameOf(x.from)}</b> → ${avatar(member(x.to), 24)} <b>${nameOf(x.to)}</b></div>
-      <div class="pr"><b>${clp(x.amount)}</b><button class="sm primary" data-act="paid" data-from="${x.from}" data-to="${x.to}" data-amount="${x.amount}">Pagado</button></div></div>`).join('')}`
+      <div class="pr"><b>${money(x.amount)}</b><button class="sm primary" data-act="paid" data-from="${x.from}" data-to="${x.to}" data-amount="${x.amount}">Pagado</button></div></div>`).join('')}`
     : '<p>Están todos a mano 👌</p>'}`);
 }
 
@@ -507,7 +507,7 @@ document.addEventListener('submit', async (e) => {
       const among = fd.getAll('among'); if (!among.length) { toast('Elige al menos una persona'); btn.disabled = false; btn.textContent = 'Guardar'; return; }
       const file = fd.get('receipt');
       const desc = fd.get('desc').trim();
-      const id = await S.store.add('purchases', { kind: 'purchase', desc, amount: Math.round(Number(fd.get('amount'))), by: fd.get('by'), among, date: fd.get('date') || P.today(), ts: Date.now(), hasReceipt: !!(file && file.size) });
+      const id = await S.store.add('purchases', { kind: 'purchase', desc, amount: Math.round(Number(String(fd.get('amount')).replace(',', '.')) * 100) / 100, by: fd.get('by'), among, date: fd.get('date') || P.today(), ts: Date.now(), hasReceipt: !!(file && file.size) });
       if (file && file.size) await S.store.set('receipts', id, { data: await compress(file, 1100, 0.6) }, false);
       const sup = S.supplies.find((s) => s.name.toLowerCase() === desc.toLowerCase());
       if (sup) await S.store.set('supplies', sup.id, { missing: false });
