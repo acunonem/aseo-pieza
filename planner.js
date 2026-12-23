@@ -1,6 +1,6 @@
 // Lógica pura: fechas, puntajes, asignación de turnos y saldos de insumos.
 
-export const DEFAULTS = { ptsBano: 2, ptsPieza: 1, piezaEvery: 3, startDate: null, horizon: 21 };
+export const DEFAULTS = { ptsBano: 2, ptsPieza: 1, banoEvery: 1, piezaEvery: 3, startDate: null, horizon: 21 };
 
 export function ds(d) {
   const z = (n) => String(n).padStart(2, '0');
@@ -30,11 +30,16 @@ export function scores(members, chores, settings) {
 
 export function isWorking(member, date) { return !!(member.work && member.work[date]); }
 
+// Cada tarea se repite cada N días contando desde su ancla (la fecha en que se fijó la frecuencia).
+function dueEvery(date, every, anchor) {
+  const n = Math.max(1, Number(every) || 1);
+  const k = diffDays(anchor || date, date);
+  return ((k % n) + n) % n === 0;
+}
 export function typesDue(date, settings) {
-  const t = ['bano'];
-  const start = settings.startDate || date;
-  const k = diffDays(start, date);
-  if (k >= 0 && k % Number(settings.piezaEvery) === 0) t.push('pieza');
+  const t = [];
+  if (dueEvery(date, settings.banoEvery, settings.banoAnchor || settings.startDate)) t.push('bano');
+  if (dueEvery(date, settings.piezaEvery, settings.piezaAnchor || settings.startDate)) t.push('pieza');
   return t;
 }
 
@@ -47,7 +52,7 @@ export function plan(members, chores, settings, from = today()) {
   const sc = scores(active, chores, settings);
   const proj = Object.fromEntries(active.map((m) => [m.id, sc[m.id].total]));
   // Hoy queda fijo, salvo que haya cambiado la cantidad de integrantes desde que se asignó.
-  const isFixed = (c, date) => c && (c.status !== 'pending' || c.locked || date < from || (date === from && c.n === active.length));
+  const isFixed = (c, date) => c && c.status !== 'cancelled' && (c.status !== 'pending' || c.locked || date < from || (date === from && c.n === active.length));
   const isActive = (id) => active.some((m) => m.id === id);
 
   // Los turnos pendientes fijos (hoy, cambiados, etc.) ya cuentan como carga proyectada.
@@ -85,6 +90,13 @@ export function plan(members, chores, settings, from = today()) {
       }
     }
   }
+  // Turnos planificados que ya no corresponden (cambió la frecuencia): se marcan cancelados, no se borran.
+  const end = addDays(from, H - 1);
+  chores.forEach((c) => {
+    if (c.status === 'pending' && c.date >= from && c.date <= end && !isFixed(c, c.date) && !typesDue(c.date, settings).includes(c.type)) {
+      out.push({ id: c.id, data: { status: 'cancelled' } });
+    }
+  });
   return out;
 }
 

@@ -21,7 +21,7 @@ if (url.searchParams.has('casa') || url.searchParams.has('yo')) history.replaceS
 const S = {
   store: null, me: house ? localStorage.getItem('aseo:me:' + house) : null,
   members: [], chores: [], supplies: [], purchases: [], suggestions: [], swaps: [], meta: {},
-  loaded: new Set(), tab: 'home', sub: 'aseo', month: P.today().slice(0, 7),
+  loaded: new Set(), tab: 'home', month: P.today().slice(0, 7), wmonth: P.today().slice(0, 7),
 };
 const COLS = ['members', 'chores', 'supplies', 'purchases', 'suggestions', 'swaps', 'meta'];
 const settings = () => { const { id, ...st } = S.meta.settings || {}; return { ...P.DEFAULTS, ...st }; };
@@ -32,7 +32,7 @@ const active = () => S.members.filter((m) => m.active !== false);
 // ---------- Utilidades UI ----------
 function avatar(m, size = 32) {
   if (!m) return `<span class="av" style="width:${size}px;height:${size}px;background:#9ca3af">?</span>`;
-  const inner = m.photo ? `<img src="${m.photo}" alt="">` : esc((m.name || '?').trim()[0]?.toUpperCase());
+  const inner = m.emoji ? `<span class="emo">${m.emoji}</span>` : m.photo ? `<img src="${m.photo}" alt="">` : esc((m.name || '?').trim()[0]?.toUpperCase());
   return `<span class="av" style="width:${size}px;height:${size}px;background:${m.color || '#6b7280'};font-size:${size * 0.45}px">${inner}</span>`;
 }
 const nameOf = (id) => esc(member(id)?.name || 'Ex-integrante');
@@ -100,23 +100,41 @@ function schedulePlan() {
   }, 800);
 }
 
+let renderPending = false;
 function render() {
   if (!COLS.every((c) => S.loaded.has(c))) { app.innerHTML = '<div class="center muted">Cargando…</div>'; return; }
   if (!me()) return renderJoin();
+  // No re-dibujar mientras alguien escribe; se aplica al salir del campo.
+  const ae = document.activeElement;
+  if (ae && app.contains(ae) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(ae.tagName) && ae.type !== 'checkbox') {
+    if (!renderPending) { renderPending = true; ae.addEventListener('blur', () => { renderPending = false; setTimeout(render, 0); }, { once: true }); }
+    return;
+  }
+  const openDetails = [...app.querySelectorAll('details')].map((d) => d.open);
   const scroll = window.scrollY;
-  const views = { home: viewHome, cal: viewCal, prof: viewProfile };
+  const views = { home: viewHome, prof: viewSettings };
+  if (!views[S.tab]) S.tab = 'home';
+  const carX = $('#car')?.scrollLeft || 0;
   app.innerHTML = `
     <header class="top">
       <div><div class="h-title">${esc(S.meta.house?.name || 'Nuestra pieza')}</div>
       ${isDemo ? '<div class="demo">Modo demo: los datos quedan solo en este teléfono</div>' : ''}</div>
-      <button class="ghost" data-act="tab" data-tab="prof">${avatar(me(), 36)}</button>
+      <button class="ghost" data-act="tab" data-tab="prof" aria-label="Ajustes">${avatar(me(), 36)}</button>
     </header>
     <main>${views[S.tab]()}</main>
     <nav class="tabs">
-      ${[['home', '🏠', 'Resumen'], ['cal', '📅', 'Calendario e insumos'], ['prof', '👤', 'Perfil y sugerencias']]
+      ${[['home', '🏠', 'Inicio'], ['prof', '⚙️', 'Ajustes']]
         .map(([k, i, l]) => `<button data-act="tab" data-tab="${k}" class="${S.tab === k ? 'on' : ''}"><span>${i}</span>${l}</button>`).join('')}
     </nav>`;
+  app.querySelectorAll('details').forEach((d, i) => { if (openDetails[i]) d.open = true; });
   window.scrollTo(0, scroll);
+  const car = $('#car');
+  if (car) {
+    car.scrollLeft = carX;
+    const dots = [...document.querySelectorAll('#dots i')];
+    const upd = () => { const i = Math.round(car.scrollLeft / (car.firstElementChild?.offsetWidth || 1)); dots.forEach((d, k) => d.classList.toggle('on', k === i)); };
+    car.addEventListener('scroll', upd, { passive: true }); upd();
+  }
 }
 
 // ---------- Bienvenida / unirse ----------
@@ -167,84 +185,82 @@ function renderJoin() {
 }
 function setMe(id) { S.me = id; localStorage.setItem('aseo:me:' + house, id); render(); schedulePlan(); }
 
-// ---------- Pestaña 1: Resumen ----------
-function choreChip(c, opts = {}) {
-  if (!c) return '';
+// ---------- Datos derivados ----------
+const live = () => S.chores.filter((c) => c.status !== 'cancelled');
+const LEVEL = { out: { label: 'Falta', cls: 'miss' }, low: { label: 'Queda poco', cls: 'low' }, ok: { label: 'Hay', cls: 'ok' } };
+const levelOf = (s) => s.level || (s.missing ? 'out' : 'ok');
+const NEXT_LEVEL = { ok: 'low', low: 'out', out: 'ok' };
+
+// ---------- Inicio ----------
+function choreChip(c) {
   const m = member(c.doneBy || c.assignee);
   const st = c.status === 'done' ? '<span class="st ok">✓</span>' : c.status === 'missed' ? '<span class="st bad">✗</span>' : '';
   return `<button class="chip ${c.assignee === S.me ? 'mine' : ''} ${c.status}" data-act="chore" data-id="${c.id}">
-    <span class="ti">${TYPE[c.type].icon}</span>${avatar(m, 22)}<span class="cn">${opts.short ? '' : TYPE[c.type].label + ' · '}${esc(m?.name || '—')}</span>${st}</button>`;
+    <span class="ti">${TYPE[c.type].icon}</span>${avatar(m, 22)}<span class="cn">${TYPE[c.type].label} · ${esc(m?.name || '—')}</span>${st}</button>`;
+}
+
+function dayCard(d) {
+  const t = P.today();
+  const cs = live().filter((c) => c.date === d).sort((a, b) => a.type.localeCompare(b.type));
+  const x = P.parse(d);
+  const rows = cs.map((c) => {
+    const m = member(c.doneBy || c.assignee);
+    const mine = c.assignee === S.me;
+    let right = '';
+    if (c.status === 'done') right = '<span class="pill ok">Hecho ✓</span>';
+    else if (c.status === 'missed') right = '<span class="pill miss">No se hizo</span>';
+    else if (mine && d <= t) right = `<button class="primary sm" data-act="done" data-id="${c.id}">Listo</button>`;
+    else if (d < t) right = '<span class="pill low">¿Se hizo?</span>';
+    return `<button class="task ${mine ? 'mine' : ''}" data-act="chore" data-id="${c.id}">
+      <span class="ticon">${TYPE[c.type].icon}</span>
+      <span class="tmain"><b>${TYPE[c.type].label}</b><span class="tw">${avatar(m, 22)} ${mine ? 'Tú' : esc(m?.name || '—')}</span></span>
+      ${right}</button>`;
+  }).join('');
+  return `<div class="slide"><div class="daycard ${d === t ? 'today' : ''}">
+    <div class="dhead"><b>${dayLabel(d)}</b><span class="muted">${x.getDate()} de ${MONTHS[x.getMonth()]}</span></div>
+    ${rows || '<p class="muted empty-day">Sin aseo este día ✨</p>'}
+  </div></div>`;
 }
 
 function viewHome() {
   const t = P.today();
-  const mine = S.chores.filter((c) => c.assignee === S.me && c.status === 'pending' && c.date >= t).sort((a, b) => a.date.localeCompare(b.date) || a.type.localeCompare(b.type));
-  const next = mine[0];
-  const unmarked = S.chores.filter((c) => c.status === 'pending' && c.date < t && c.date >= P.addDays(t, -7)).sort((a, b) => a.date.localeCompare(b.date));
+  const days = Array.from({ length: 7 }, (_, i) => P.addDays(t, i));
+  const unmarked = live().filter((c) => c.status === 'pending' && c.date < t && c.date >= P.addDays(t, -7)).sort((a, b) => a.date.localeCompare(b.date));
   const swapsIn = S.swaps.filter((s) => s.status === 'pending' && s.to === S.me);
-  const swapsOut = S.swaps.filter((s) => s.status === 'pending' && s.from === S.me);
-  const missing = S.supplies.filter((s) => s.missing);
   const bal = P.balances(S.members, S.purchases);
   const buyer = P.nextBuyer(S.members, bal);
-  const sc = P.scores(S.members, S.chores, settings());
+  const sup = S.supplies.filter((x) => !x.archived).sort((a, b) => ['out', 'low', 'ok'].indexOf(levelOf(a)) - ['out', 'low', 'ok'].indexOf(levelOf(b)) || a.name.localeCompare(b.name));
+  const nAlert = sup.filter((s) => levelOf(s) !== 'ok').length;
 
-  const days = Array.from({ length: 7 }, (_, i) => P.addDays(t, i));
   return `
-  ${next ? `<section class="card hero">
-    <div class="muted small">Tu próximo turno</div>
-    <div class="hero-row"><span class="big">${TYPE[next.type].icon}</span><div><b>${TYPE[next.type].label}</b><div>${dayLabel(next.date)}</div></div>
-    ${next.date === t ? `<button class="primary sm" data-act="done" data-id="${next.id}">Listo ✓</button>` : `<button class="sm" data-act="chore" data-id="${next.id}">Cambiar</button>`}</div>
-  </section>` : `<section class="card hero"><div class="muted small">Tu próximo turno</div><div>No tienes turnos en los próximos días 🎉</div></section>`}
-
   ${swapsIn.map((s) => { const a = S.chores.find((c) => c.id === s.fromChore), b = S.chores.find((c) => c.id === s.toChore); return a && b ? `
     <section class="card alert"><b>${nameOf(s.from)}</b> te propone cambiar su <b>${TYPE[a.type].label.toLowerCase()} del ${dayLabel(a.date).toLowerCase()}</b> por tu <b>${TYPE[b.type].label.toLowerCase()} del ${dayLabel(b.date).toLowerCase()}</b>.
     <div class="btns"><button class="primary sm" data-act="swap-ok" data-id="${s.id}">Aceptar</button><button class="sm" data-act="swap-no" data-id="${s.id}">Rechazar</button></div></section>` : ''; }).join('')}
-  ${swapsOut.length ? `<section class="card muted small">Tienes ${swapsOut.length} propuesta(s) de cambio esperando respuesta. <button class="link" data-act="swap-cancel">Cancelar</button></section>` : ''}
-
-  ${unmarked.length ? `<section class="card warn"><h3>¿Se hicieron estos turnos?</h3>
+  ${unmarked.length ? `<section class="card warn"><b>¿Se hicieron estos turnos?</b>
     ${unmarked.map((c) => `<div class="um"><span>${TYPE[c.type].icon} ${dayLabel(c.date)} · ${nameOf(c.assignee)}</span>
-    <span><button class="sm primary" data-act="done" data-id="${c.id}">Sí</button><button class="sm" data-act="miss" data-id="${c.id}">No</button></span></div>`).join('')}
+    <span><button class="sm primary" data-act="done-by" data-id="${c.id}">Sí</button><button class="sm" data-act="miss" data-id="${c.id}">No</button></span></div>`).join('')}
   </section>` : ''}
 
-  <section class="card"><h3>Esta semana</h3>
-    ${days.map((d) => { const cs = S.chores.filter((c) => c.date === d).sort((a, b) => a.type.localeCompare(b.type)); const x = P.parse(d);
-      const working = active().filter((m) => P.isWorking(m, d));
-      return `<div class="day ${d === t ? 'today' : ''}"><div class="dl"><b>${DOW[(x.getDay() + 6) % 7]}</b><span>${x.getDate()}</span></div>
-      <div class="dc">${cs.map((c) => choreChip(c)).join('') || '<span class="muted small">Calculando…</span>'}
-      ${working.length ? `<div class="wk">💼 ${working.map((m) => esc(m.name)).join(', ')}</div>` : ''}</div></div>`; }).join('')}
-  </section>
+  <h2 class="sec">Aseo</h2>
+  <div class="carousel" id="car">${days.map(dayCard).join('')}
+    <div class="slide"><button class="daycard monthcta" data-act="month-open"><span class="big">📅</span><b>Ver mes completo</b></button></div>
+  </div>
+  <div class="dots" id="dots">${days.map((_, i) => `<i class="${i === 0 ? 'on' : ''}"></i>`).join('')}<i class="m"></i></div>
 
-  <section class="card"><h3>Insumos que faltan</h3>
-    ${missing.length ? `<div class="tags">${missing.map((s) => `<button class="tag" data-act="buy" data-supply="${s.id}">${esc(s.name)}</button>`).join('')}</div>
-    ${buyer ? `<p class="buyer">${avatar(buyer, 24)} Le toca comprar a <b>${esc(buyer.name)}</b> <span class="muted small">(saldo ${money(bal[buyer.id])})</span></p>` : ''}
-    <button class="primary block" data-act="buy">Registrar compra</button>`
-    : `<p class="muted">No falta nada. Marca lo que se acabe en <a href="#" data-act="go-ins">Insumos</a>.</p>`}
-  </section>
-
-  <section class="card"><h3>Puntaje de aseo</h3>${scoreBars(sc)}
-  <p class="muted small">Baño ${settings().ptsBano} pts · Pieza ${settings().ptsPieza} pt. Turno no cumplido resta sus puntos. El que va más abajo recibe el próximo turno.</p></section>`;
+  <h2 class="sec">Insumos ${nAlert ? `<span class="badge">${nAlert}</span>` : ''}</h2>
+  <section class="card">
+    ${buyer ? `<p class="buyer">${avatar(buyer, 26)}<span>Le toca comprar a <b>${buyer.id === S.me ? 'ti' : esc(buyer.name)}</b></span></p>` : ''}
+    ${sup.map((s) => { const L = LEVEL[levelOf(s)]; return `<div class="sup">
+      <button class="sn" data-act="sup-open" data-id="${s.id}">${esc(s.name)}</button>
+      <button class="tog ${L.cls}" data-act="sup-tog" data-id="${s.id}">${L.label}</button></div>`; }).join('') || '<p class="muted small">Agrega lo que compran en común: papel higiénico, cloro, bolsas de basura…</p>'}
+    <form class="addrow" data-form="sup"><input name="n" placeholder="Agregar insumo" maxlength="40"><button class="sm primary">+</button></form>
+    <p class="muted small">Toca el estado para avisar: Hay → Queda poco → Falta. Toca el nombre para registrar que lo compraste.</p>
+    <button class="link-row" data-act="accounts">Cuentas y saldos <span>›</span></button>
+  </section>`;
 }
 
-function scoreBars(sc) {
-  const ms = active();
-  if (!ms.length) return '';
-  const vals = ms.map((m) => sc[m.id]?.total || 0);
-  const lo = Math.min(0, ...vals), hi = Math.max(1, ...vals);
-  return ms.sort((a, b) => (sc[b.id]?.total || 0) - (sc[a.id]?.total || 0)).map((m) => {
-    const v = sc[m.id]?.total || 0;
-    return `<div class="bar">${avatar(m, 24)}<span class="bn">${esc(m.name)}</span><span class="bt"><i style="width:${Math.max(3, ((v - lo) / (hi - lo)) * 100)}%;background:${m.color}"></i></span><b>${Math.round(v * 10) / 10}</b></div>`;
-  }).join('');
-}
-
-// ---------- Pestaña 2: Calendario e insumos ----------
-function viewCal() {
-  return `<div class="seg">${[['aseo', 'Aseo'], ['trabajo', 'Trabajo'], ['insumos', 'Insumos']].map(([k, l]) =>
-    `<button data-act="sub" data-sub="${k}" class="${S.sub === k ? 'on' : ''}">${l}</button>`).join('')}</div>
-    ${S.sub === 'insumos' ? viewSupplies() : monthGrid(S.sub)}`;
-}
-
-function monthGrid(kind) {
-  const [y, m] = S.month.split('-').map(Number);
+function monthGridHtml(month, kind) {
+  const [y, m] = month.split('-').map(Number);
   const first = new Date(y, m - 1, 1);
   const pad = (first.getDay() + 6) % 7;
   const nd = new Date(y, m, 0).getDate();
@@ -255,74 +271,83 @@ function monthGrid(kind) {
     const date = P.ds(new Date(y, m - 1, d));
     let body = '';
     if (kind === 'aseo') {
-      body = S.chores.filter((c) => c.date === date).sort((a, b) => a.type.localeCompare(b.type)).map((c) => {
+      body = live().filter((c) => c.date === date).sort((a, b) => a.type.localeCompare(b.type)).map((c) => {
         const mm = member(c.doneBy || c.assignee);
         return `<span class="dot ${c.status}" style="background:${mm?.color || '#9ca3af'}">${c.type === 'bano' ? 'B' : 'P'}</span>`;
       }).join('');
-    } else {
-      body = active().filter((mm) => P.isWorking(mm, date)).map((mm) => `<span class="wdot" style="background:${mm.color}"></span>`).join('');
-      if (me() && P.isWorking(me(), date)) body += '<span class="myw">💼</span>';
-    }
-    cells.push(`<button class="cell ${date === t ? 'today' : ''} ${date < t ? 'past' : ''}" data-act="${kind === 'aseo' ? 'day' : 'work'}" data-date="${date}"><span class="dn">${d}</span><span class="cb">${body}</span></button>`);
+    } else if (me() && P.isWorking(me(), date)) body = '<span class="myw">💼</span>';
+    const on = kind === 'work' && me() && P.isWorking(me(), date);
+    cells.push(`<button class="cell ${date === t ? 'today' : ''} ${date < t ? 'past' : ''} ${on ? 'work-on' : ''}" data-act="${kind === 'aseo' ? 'day' : 'work'}" data-date="${date}"><span class="dn">${d}</span><span class="cb">${body}</span></button>`);
   }
-  const legend = active().map((mm) => `<span class="lg"><i style="background:${mm.color}"></i>${esc(mm.name)}</span>`).join('');
-  return `<section class="card">
-    <div class="mnav"><button data-act="month" data-d="-1">‹</button><b>${MONTHS[m - 1]} ${y}</b><button data-act="month" data-d="1">›</button></div>
-    <div class="grid">${DOW.map((d) => `<div class="dh">${d}</div>`).join('')}${cells.join('')}</div>
-    <div class="legend">${legend}</div>
-    ${kind === 'aseo' ? '<p class="muted small">B = baño, P = pieza. Toca un día para ver detalles, marcar o proponer cambios.</p>'
-      : '<p class="muted small">Toca un día para marcar o desmarcar <b>tus</b> días de trabajo. Los turnos de aseo se recalculan solos.</p>'}
-  </section>
-  ${kind === 'aseo' ? historyCard() : workSummary()}`;
+  return `<div class="mnav"><button data-act="month" data-kind="${kind}" data-d="-1">‹</button><b>${MONTHS[m - 1]} ${y}</b><button data-act="month" data-kind="${kind}" data-d="1">›</button></div>
+    <div class="grid">${DOW.map((d) => `<div class="dh">${d}</div>`).join('')}${cells.join('')}</div>`;
 }
 
-function historyCard() {
-  const sc = P.scores(S.members, S.chores, settings());
-  const rows = active().map((m) => `<tr><td>${avatar(m, 22)} ${esc(m.name)}</td><td>${sc[m.id].nDone}</td><td>${sc[m.id].nMissed}</td><td><b>${Math.round(sc[m.id].total * 10) / 10}</b></td></tr>`).join('');
-  return `<section class="card"><h3>Historial</h3><table class="tbl"><thead><tr><th></th><th>Hechos</th><th>No cumplidos</th><th>Puntos</th></tr></thead><tbody>${rows}</tbody></table>
-  <p class="muted small">Puntos = hechos − no cumplidos (+ ajuste inicial de quien llegó después).</p></section>`;
+function monthSheet() {
+  const legend = active().map((mm) => `<span class="lg"><i style="background:${mm.color}"></i>${mm.emoji ? mm.emoji + ' ' : ''}${esc(mm.name)}</span>`).join('');
+  sheet(`<h3>Turnos del mes</h3><div id="mgrid">${monthGridHtml(S.month, 'aseo')}</div><div class="legend">${legend}</div>
+    <p class="muted small">B = baño, P = pieza, con el color de cada uno. Toca un día para ver o marcar sus turnos.</p>`);
 }
 
-function workSummary() {
-  const t = P.today();
-  const days = Array.from({ length: 7 }, (_, i) => P.addDays(t, i));
-  return `<section class="card"><h3>Próximos 7 días</h3>${active().map((m) => `<div class="wrow">${avatar(m, 22)}<span class="bn">${esc(m.name)}</span>
-    ${days.map((d) => `<span class="wd ${P.isWorking(m, d) ? 'on' : ''}" style="${P.isWorking(m, d) ? 'background:' + m.color : ''}">${DOW[(P.parse(d).getDay() + 6) % 7][0]}</span>`).join('')}</div>`).join('')}
-    <button class="block" data-act="week-pattern">Repetir mis días de trabajo por semana…</button></section>`;
-}
-
-function viewSupplies() {
+function accountsSheet() {
   const bal = P.balances(S.members, S.purchases);
-  const buyer = P.nextBuyer(S.members, bal);
-  const sup = S.supplies.slice().sort((a, b) => (b.missing - a.missing) || a.name.localeCompare(b.name));
   const hist = S.purchases.slice().sort((a, b) => (b.ts || 0) - (a.ts || 0));
-  const total = S.purchases.filter((p) => p.kind !== 'transfer').reduce((a, p) => a + Number(p.amount || 0), 0);
-  return `
-  <section class="card">${buyer ? `<p class="buyer">${avatar(buyer, 28)} Le toca comprar a <b>${esc(buyer.name)}</b></p>` : ''}
-    <button class="primary block" data-act="buy">Registrar compra</button></section>
-  <section class="card"><h3>Lista de insumos</h3>
-    ${sup.map((s) => `<div class="sup"><button class="tog ${s.missing ? 'miss' : 'ok'}" data-act="sup-tog" data-id="${s.id}">${s.missing ? 'Falta' : 'Hay'}</button>
-      <span class="sn">${esc(s.name)}</span><button class="ghost sm" data-act="sup-del" data-id="${s.id}">🗑</button></div>`).join('') || '<p class="muted small">Agrega lo que compran en común: papel higiénico, cloro, bolsas de basura…</p>'}
-    <form class="addrow" data-form="sup"><input name="n" placeholder="Agregar insumo" maxlength="40"><button class="sm primary">+</button></form>
-  </section>
-  <section class="card"><h3>Saldos</h3>
-    ${active().map((m) => `<div class="bal">${avatar(m, 24)}<span class="bn">${esc(m.name)}</span><b class="${bal[m.id] < -0.005 ? 'neg' : bal[m.id] > 0.005 ? 'pos' : ''}">${bal[m.id] > 0 ? '+' : ''}${money(bal[m.id])}</b></div>`).join('')}
-    <p class="muted small">Positivo: le deben. Negativo: debe. Gasto total: ${money(total)}.</p>
-    <button class="block" data-act="settle">Liquidar cuentas</button></section>
-  <section class="card"><h3>Historial de compras</h3>
+  sheet(`<h3>Cuentas y saldos</h3>
+    ${active().map((m) => `<div class="bal">${avatar(m, 24)}<span class="bn">${esc(m.name)}</span><b class="${bal[m.id] < -0.005 ? 'neg' : bal[m.id] > 0.005 ? 'pos' : ''}">${bal[m.id] > 0.005 ? '+' : ''}${money(bal[m.id])}</b></div>`).join('')}
+    <p class="muted small">Positivo: le deben. Negativo: debe.</p>
+    <div class="btns"><button class="primary" data-act="buy">Registrar compra</button><button data-act="settle">Liquidar cuentas</button></div>
+    <h4>Historial</h4>
     ${hist.map((p) => `<div class="pur"><div><b>${p.kind === 'transfer' ? `💸 ${nameOf(p.by)} → ${nameOf(p.among?.[0])}` : esc(p.desc)}</b>
       <div class="muted small">${p.kind === 'transfer' ? 'Pago de deuda' : nameOf(p.by)} · ${p.date ? dayLabel(p.date) : ''}</div></div>
       <div class="pr"><b>${money(p.amount)}</b>${p.hasReceipt ? `<button class="link" data-act="receipt" data-id="${p.id}">Boleta</button>` : ''}
-      <button class="link" data-act="pur-del" data-id="${p.id}">Borrar</button></div></div>`).join('') || '<p class="muted small">Sin compras todavía.</p>'}
-  </section>`;
+      <button class="link" data-act="pur-del" data-id="${p.id}">Borrar</button></div></div>`).join('') || '<p class="muted small">Sin compras todavía.</p>'}`);
 }
 
-// ---------- Pestaña 3: Perfil y sugerencias ----------
-function viewProfile() {
+function supplySheet(id) {
+  const s = S.supplies.find((x) => x.id === id); if (!s) return;
+  const lv = levelOf(s);
+  sheet(`<h3>${esc(s.name)}</h3>
+    <div class="seg">${['ok', 'low', 'out'].map((k) => `<button class="${lv === k ? 'on' : ''}" data-act="sup-level" data-id="${id}" data-v="${k}">${LEVEL[k].label}</button>`).join('')}</div>
+    <button class="primary block" data-act="buy" data-supply="${id}">Lo compré: registrar compra</button>
+    <button class="block danger" data-act="sup-del" data-id="${id}">Quitar de la lista</button>`);
+}
+
+// ---------- Ajustes ----------
+const EMOJIS = ['🐻', '🦊', '🐼', '🐸', '🐧', '🦁', '🐯', '🐨', '🐙', '🦄', '🐶', '🐱', '🏂', '⛷️', '🏔️', '❄️', '🌵', '🍕', '🔥', '⚡', '🎸', '🌈', '👽', '🤖'];
+
+function viewSettings() {
   const m = me(), st = settings();
   const sugg = S.suggestions.slice().sort((a, b) => (a.resolved - b.resolved) || (b.ts - a.ts));
   return `
-  <section class="card"><h3>Sugerencias</h3>
+  <h2 class="sec">Mi perfil</h2>
+  <section class="card">
+    <div class="prof">${avatar(m, 64)}
+    <form data-form="name" class="grow"><input name="n" value="${esc(m.name)}" maxlength="24" aria-label="Nombre"><button class="sm">Guardar</button></form></div>
+    <div class="lbl">Ícono</div>
+    <div class="emojis">${EMOJIS.map((e) => `<button class="em ${m.emoji === e ? 'on' : ''}" data-act="emoji" data-v="${e}">${e}</button>`).join('')}</div>
+    <div class="lbl">Color de fondo</div>
+    <div class="colors">${COLORS.map((c) => `<button class="cdot ${m.color === c ? 'on' : ''}" style="background:${c}" data-act="color" data-c="${c}" aria-label="Color"></button>`).join('')}</div>
+  </section>
+
+  <h2 class="sec">Mis días de trabajo</h2>
+  <section class="card">
+    <div id="wgrid">${monthGridHtml(S.wmonth, 'work')}</div>
+    <p class="muted small">Toca los días que trabajas. Los demás no los ven en la app; solo se usan para repartir el aseo dando prioridad a quien está libre.</p>
+    <button class="block" data-act="week-pattern">Repetir mis días por semana…</button>
+  </section>
+
+  <h2 class="sec">Reglas de la pieza</h2>
+  <section class="card">
+    <form data-form="rules" class="stack">
+      <label>Nombre de la pieza <input name="hname" value="${esc(S.meta.house?.name || '')}" maxlength="40"></label>
+      <label>🚽 Aseo del baño cada <span class="inl"><input name="banoEvery" type="number" inputmode="numeric" min="1" max="14" value="${st.banoEvery}"> día(s)</span></label>
+      <label>🧹 Aseo de la pieza cada <span class="inl"><input name="piezaEvery" type="number" inputmode="numeric" min="1" max="14" value="${st.piezaEvery}"> día(s)</span></label>
+      <button class="primary block">Guardar reglas</button></form>
+    <p class="muted small">Los cambios de frecuencia corren desde mañana y no tocan los turnos ya hechos.</p>
+  </section>
+
+  <h2 class="sec">Sugerencias</h2>
+  <section class="card">
     <p class="muted small">Anónimas. Cualquiera puede reaccionar o marcarlas como resueltas.</p>
     <form data-form="sugg"><textarea name="t" rows="2" maxlength="300" placeholder="Ej: ¿Compramos un mejor trapero?"></textarea><button class="primary block">Publicar</button></form>
     ${sugg.map((s) => { const r = s.reactions || {}; const up = Object.values(r).filter((v) => v === 'up').length, dn = Object.values(r).filter((v) => v === 'down').length;
@@ -331,36 +356,28 @@ function viewProfile() {
         <button class="sm ${r[S.me] === 'down' ? 'on' : ''}" data-act="react" data-id="${s.id}" data-v="down">👎 ${dn}</button>
         <button class="sm" data-act="resolve" data-id="${s.id}">${s.resolved ? '↩ Reabrir' : '✓ Resuelta'}</button></div></div>`; }).join('')}
   </section>
-  <section class="card"><h3>Mi perfil</h3>
-    <div class="prof"><label class="ph">${avatar(m, 64)}<input type="file" accept="image/*" data-act="photo" hidden><span class="small">Cambiar foto</span></label>
-    <form data-form="name" class="grow"><input name="n" value="${esc(m.name)}" maxlength="24"><button class="sm">Guardar</button></form></div>
-    <div class="colors">${COLORS.map((c) => `<button class="cdot ${m.color === c ? 'on' : ''}" style="background:${c}" data-act="color" data-c="${c}"></button>`).join('')}</div>
+
+  <h2 class="sec">Compartir</h2>
+  <section class="card">
+    <details><summary>Invitar a alguien a la pieza</summary>
+      <div class="qr">${qrSvg(inviteUrl())}</div><button class="block" data-act="copy" data-v="${esc(inviteUrl())}">Copiar link de invitación</button></details>
+    <details><summary>Usar mi cuenta en otro dispositivo</summary>
+      <p class="muted small">Escanea este QR desde tu otro dispositivo. No lo compartas: entra como tú.</p>
+      <div class="qr">${qrSvg(personalUrl())}</div><button class="block" data-act="copy" data-v="${esc(personalUrl())}">Copiar mi link</button></details>
+    <details><summary>Instalar como app</summary>
+      <p class="muted small">iPhone: Safari → Compartir → "Agregar a inicio". Android: Chrome → menú ⋮ → "Instalar app".</p>
+      ${installPrompt ? '<button class="primary block" data-act="install">Instalar app</button>' : ''}</details>
+    <details><summary>Integrantes</summary>
+      ${S.members.map((x) => `<div class="bal">${avatar(x, 24)}<span class="bn">${esc(x.name)}</span><button class="sm" data-act="toggle-member" data-id="${x.id}">${x.active === false ? 'Reactivar' : 'Se fue'}</button></div>`).join('')}
+      <p class="muted small">"Se fue" saca a alguien de los turnos futuros sin borrar su historial ni sus cuentas.</p></details>
   </section>
-  <section class="card"><h3>Usar en otro dispositivo</h3>
-    <p class="muted small">Escanea este QR o abre el link en tu otro teléfono, tablet o computador para entrar con tu misma cuenta. No lo compartas: entra como tú.</p>
-    <div class="qr">${qrSvg(personalUrl())}</div><button class="block" data-act="copy" data-v="${esc(personalUrl())}">Copiar mi link</button>
-  </section>
-  <section class="card"><h3>Invitar a la pieza</h3>
-    <div class="qr">${qrSvg(inviteUrl())}</div><button class="block" data-act="copy" data-v="${esc(inviteUrl())}">Copiar link de invitación</button>
-    <p class="muted small"><b>Instalar como app:</b> en iPhone, Safari → Compartir → "Agregar a inicio". En Android, Chrome → menú ⋮ → "Instalar app".</p>
-    ${installPrompt ? '<button class="primary block" data-act="install">Instalar app</button>' : ''}
-  </section>
-  <section class="card"><h3>Ajustes de la pieza</h3>
-    <form data-form="settings" class="setf">
-      <label>Puntos baño <input name="ptsBano" type="number" min="0.5" step="0.5" value="${st.ptsBano}"></label>
-      <label>Puntos pieza <input name="ptsPieza" type="number" min="0.5" step="0.5" value="${st.ptsPieza}"></label>
-      <label>Aseo pieza cada <input name="piezaEvery" type="number" min="1" max="7" value="${st.piezaEvery}"> días</label>
-      <label>Nombre de la pieza <input name="hname" value="${esc(S.meta.house?.name || '')}" maxlength="40"></label>
-      <button class="primary block">Guardar ajustes</button></form>
-    <h4>Integrantes</h4>
-    ${S.members.map((x) => `<div class="bal">${avatar(x, 24)}<span class="bn">${esc(x.name)}</span><button class="sm" data-act="toggle-member" data-id="${x.id}">${x.active === false ? 'Reactivar' : 'Se fue'}</button></div>`).join('')}
-    <p class="muted small">"Se fue" saca a alguien de los turnos futuros sin borrar su historial ni sus saldos.</p>
-    <button class="block danger" data-act="logout">Salir en este dispositivo</button>
-  </section>`;
+  <button class="block danger" data-act="logout">Salir en este dispositivo</button>`;
 }
 
 // ---------- Acciones ----------
 async function setChore(id, data) { await S.store.set('chores', id, data); }
+// 'missing' se mantiene para compatibilidad con versiones anteriores de la app.
+async function setLevel(id, v) { await S.store.set('supplies', id, { level: v, missing: v !== 'ok' }); }
 
 function choreSheet(id) {
   const c = S.chores.find((x) => x.id === id); if (!c) return;
@@ -369,7 +386,7 @@ function choreSheet(id) {
   const canMark = c.date <= t;
   const statusTxt = c.status === 'done' ? `✓ Hecho por ${nameOf(c.doneBy || c.assignee)}` : c.status === 'missed' ? '✗ No se hizo' : c.locked ? 'Pendiente (cambiado)' : 'Pendiente';
   sheet(`<h3>${TYPE[c.type].icon} ${TYPE[c.type].label} · ${dayLabel(c.date)}</h3>
-    <p>${avatar(member(c.assignee), 28)} Turno de <b>${nameOf(c.assignee)}</b> · ${P.pointsOf(c.type, settings())} pts</p>
+    <p>${avatar(member(c.assignee), 28)} Turno de <b>${nameOf(c.assignee)}</b></p>
     <p class="muted">${statusTxt}</p>
     <div class="stack">
     ${c.status === 'pending' && canMark ? `<button class="primary block" data-act="done" data-id="${c.id}">${mine ? 'Listo, lo hice ✓' : 'Lo hice yo en su lugar'}</button>
@@ -383,7 +400,7 @@ function choreSheet(id) {
 function swapSheet(id) {
   const c = S.chores.find((x) => x.id === id);
   const t = P.today();
-  const opts = S.chores.filter((x) => x.status === 'pending' && x.assignee !== S.me && x.date >= t && x.date <= P.addDays(t, 20) && member(x.assignee))
+  const opts = live().filter((x) => x.status === 'pending' && x.assignee !== S.me && x.date >= t && x.date <= P.addDays(t, 20) && member(x.assignee))
     .sort((a, b) => a.date.localeCompare(b.date));
   sheet(`<h3>Cambiar tu ${TYPE[c.type].label.toLowerCase()} del ${dayLabel(c.date).toLowerCase()}</h3>
     <p class="muted small">Elige el turno que tomarías a cambio. La otra persona debe aceptar.</p>
@@ -396,7 +413,7 @@ function purchaseSheet(supplyId) {
   sheet(`<h3>Registrar compra</h3>
     <form data-form="buy" class="stack">
       <label>¿Qué compraste?<input name="desc" list="suplist" required maxlength="60" value="${esc(S.supplies.find((s) => s.id === supplyId)?.name || '')}" placeholder="Ej: Papel higiénico x12"></label>
-      <datalist id="suplist">${S.supplies.map((s) => `<option value="${esc(s.name)}">`).join('')}</datalist>
+      <datalist id="suplist">${S.supplies.filter((x) => !x.archived).map((s) => `<option value="${esc(s.name)}">`).join('')}</datalist>
       <label>Monto (USD)<input name="amount" type="text" inputmode="decimal" autocomplete="off" required pattern="\\s*\\d+([.,]\\d{1,2})?\\s*" title="Ej: 12,50" placeholder="12,50"></label>
       <label>Pagó<select name="by">${ms.map((m) => `<option value="${m.id}" ${m.id === S.me ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select></label>
       <fieldset><legend>Dividir entre</legend>${ms.map((m) => `<label class="ck"><input type="checkbox" name="among" value="${m.id}" checked> ${esc(m.name)}</label>`).join('')}</fieldset>
@@ -433,15 +450,20 @@ document.addEventListener('click', async (e) => {
   const t = P.today();
   switch (a) {
     case 'tab': S.tab = b.dataset.tab; window.scrollTo(0, 0); render(); break;
-    case 'sub': S.sub = b.dataset.sub; render(); break;
-    case 'go-ins': S.tab = 'cal'; S.sub = 'insumos'; render(); break;
-    case 'month': { const [y, m] = S.month.split('-').map(Number); S.month = P.ds(new Date(y, m - 1 + Number(b.dataset.d), 1)).slice(0, 7); render(); break; }
+    case 'month': { const k = b.dataset.kind === 'work' ? 'wmonth' : 'month'; const [y, m] = S[k].split('-').map(Number);
+      S[k] = P.ds(new Date(y, m - 1 + Number(b.dataset.d), 1)).slice(0, 7);
+      const box = $(k === 'wmonth' ? '#wgrid' : '#mgrid'); if (box) box.innerHTML = monthGridHtml(S[k], b.dataset.kind); break; }
+    case 'month-open': monthSheet(); break;
+    case 'accounts': accountsSheet(); break;
+    case 'sup-open': supplySheet(id); break;
+    case 'sup-level': await setLevel(id, b.dataset.v); closeSheet(); break;
+    case 'emoji': await S.store.set('members', S.me, { emoji: b.dataset.v }); break;
     case 'chore': choreSheet(id); break;
-    case 'day': { const cs = S.chores.filter((c) => c.date === b.dataset.date);
+    case 'day': { const cs = live().filter((c) => c.date === b.dataset.date);
       if (cs.length === 1) choreSheet(cs[0].id);
       else if (cs.length) sheet(`<h3>${dayLabel(b.dataset.date)}</h3><div class="list">${cs.map((c) => choreChip(c)).join('')}</div>`);
       else toast('Sin turnos ese día'); break; }
-    case 'done': { const c = S.chores.find((x) => x.id === id); await setChore(id, { status: 'done', doneBy: S.me, doneAt: Date.now(), locked: true }); closeSheet(); toast(c.assignee === S.me ? '¡Bien! +' + P.pointsOf(c.type, settings()) + ' pts' : 'Registrado: lo hiciste tú'); break; }
+    case 'done': { const c = S.chores.find((x) => x.id === id); await setChore(id, { status: 'done', doneBy: S.me, doneAt: Date.now(), locked: true }); closeSheet(); toast(c.assignee === S.me ? '¡Bien hecho! ✨' : 'Registrado: lo hiciste tú'); break; }
     case 'done-by': { const c = S.chores.find((x) => x.id === id); await setChore(id, { status: 'done', doneBy: c.assignee, doneAt: Date.now(), locked: true }); closeSheet(); break; }
     case 'miss': await setChore(id, { status: 'missed', locked: true, missedAt: Date.now() }); closeSheet(); toast('Marcado como no cumplido'); break;
     case 'undo': await setChore(id, { status: 'pending', doneBy: null }); closeSheet(); break;
@@ -459,11 +481,13 @@ document.addEventListener('click', async (e) => {
     case 'work': { const d = b.dataset.date; if (d < t) { toast('Ese día ya pasó'); break; }
       const w = { ...(me().work || {}) }; const on = !w[d]; if (on) w[d] = true; else delete w[d];
       await S.store.update('members', S.me, { work: w });
+      const box = $('#wgrid'); if (box) box.innerHTML = monthGridHtml(S.wmonth, 'work');
       toast(on ? 'Trabajas ese día' : 'Día libre'); break; }
     case 'week-pattern': weekPatternSheet(); break;
     case 'buy': purchaseSheet(b.dataset.supply); break;
-    case 'sup-tog': { const s = S.supplies.find((x) => x.id === id); await S.store.set('supplies', id, { missing: !s.missing }); break; }
-    case 'sup-del': if (confirm('¿Borrar este insumo de la lista?')) await S.store.remove('supplies', id); break;
+    case 'sup-tog': { const s = S.supplies.find((x) => x.id === id); const v = NEXT_LEVEL[levelOf(s)]; await setLevel(id, v);
+      if (v !== 'ok') toast(v === 'low' ? 'Avisado: queda poco' : 'Avisado: falta'); break; }
+    case 'sup-del': if (confirm('¿Quitar este insumo de la lista?')) { await S.store.set('supplies', id, { archived: true }); closeSheet(); } break;
     case 'settle': settleSheet(); break;
     case 'paid': await S.store.add('purchases', { kind: 'transfer', by: b.dataset.from, among: [b.dataset.to], amount: Number(b.dataset.amount), date: t, ts: Date.now(), desc: 'Pago' });
       settleSheet(); toast('Pago registrado'); break;
@@ -494,14 +518,20 @@ document.addEventListener('submit', async (e) => {
   e.preventDefault();
   const fd = new FormData(f);
   switch (f.dataset.form) {
-    case 'sup': { const n = fd.get('n').trim(); if (!n) return; await S.store.add('supplies', { name: n, missing: true, ts: Date.now() }); break; }
+    case 'sup': { const n = fd.get('n').trim(); if (!n) return; await S.store.add('supplies', { name: n, level: 'ok', missing: false, ts: Date.now() }); break; }
     case 'sugg': { const tx = fd.get('t').trim(); if (!tx) return; await S.store.add('suggestions', { text: tx, ts: Date.now(), reactions: {}, resolved: false }); toast('Publicada'); break; }
     case 'name': { const n = fd.get('n').trim(); if (n) { await S.store.set('members', S.me, { name: n }); toast('Guardado'); } break; }
-    case 'settings': {
-      const st = { ...settings(), ptsBano: Number(fd.get('ptsBano')), ptsPieza: Number(fd.get('ptsPieza')), piezaEvery: Math.max(1, Number(fd.get('piezaEvery'))) };
+    case 'rules': {
+      const cur = settings(), tm = P.addDays(P.today(), 1);
+      const banoEvery = Math.min(14, Math.max(1, Math.round(Number(fd.get('banoEvery')) || 1)));
+      const piezaEvery = Math.min(14, Math.max(1, Math.round(Number(fd.get('piezaEvery')) || 1)));
+      const st = { ...cur, banoEvery, piezaEvery };
+      // Al cambiar una frecuencia, el nuevo ritmo parte mañana; el historial no se toca.
+      if (banoEvery !== Number(cur.banoEvery)) st.banoAnchor = tm;
+      if (piezaEvery !== Number(cur.piezaEvery)) st.piezaAnchor = tm;
       await S.store.set('meta', 'settings', st);
       if (fd.get('hname').trim()) await S.store.set('meta', 'house', { name: fd.get('hname').trim() });
-      toast('Ajustes guardados'); break; }
+      toast('Reglas guardadas'); break; }
     case 'buy': {
       const btn = f.querySelector('button'); btn.disabled = true; btn.textContent = 'Guardando…';
       const among = fd.getAll('among'); if (!among.length) { toast('Elige al menos una persona'); btn.disabled = false; btn.textContent = 'Guardar'; return; }
@@ -509,8 +539,8 @@ document.addEventListener('submit', async (e) => {
       const desc = fd.get('desc').trim();
       const id = await S.store.add('purchases', { kind: 'purchase', desc, amount: Math.round(Number(String(fd.get('amount')).trim().replace(',', '.')) * 100) / 100, by: fd.get('by'), among, date: fd.get('date') || P.today(), ts: Date.now(), hasReceipt: !!(file && file.size) });
       if (file && file.size) await S.store.set('receipts', id, { data: await compress(file, 1100, 0.6) }, false);
-      const sup = S.supplies.find((s) => s.name.toLowerCase() === desc.toLowerCase());
-      if (sup) await S.store.set('supplies', sup.id, { missing: false });
+      const sup = S.supplies.find((s) => !s.archived && s.name.toLowerCase() === desc.toLowerCase());
+      if (sup) await setLevel(sup.id, 'ok');
       closeSheet(); toast('Compra registrada'); break; }
     case 'pattern': {
       const dows = fd.getAll('d').map(Number); const until = fd.get('until');

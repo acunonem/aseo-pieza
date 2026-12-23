@@ -3,7 +3,7 @@
 PWA para organizar el aseo y las compras comunes de una pieza compartida. Sin build: HTML + JS plano, datos en Firebase Firestore, alojada en GitHub Pages.
 
 ## Cómo funciona
-- **Turnos:** baño diario (2 pts) y pieza cada 3 días (1 pt), configurable. Cada turno va a quien tiene menos puntos, prefiriendo a quien no trabaja ese día. Turno no cumplido resta sus puntos. Los turnos futuros se recalculan solos cuando cambian los días de trabajo; los cambios aceptados quedan fijos.
+- **Turnos:** baño (2 pts) y pieza (1 pt), cada uno cada N días (por defecto 1 y 3). Los puntos funcionan de fondo y no se muestran. Cada turno va a quien tiene menos puntos, prefiriendo a quien no trabaja ese día. Turno no cumplido resta sus puntos. Los turnos futuros se recalculan solos cuando cambian los días de trabajo; los cambios aceptados quedan fijos.
 - **Insumos:** compras divididas tipo Tricount. "Le toca comprar" = quien tiene el saldo más negativo. "Liquidar" calcula las transferencias mínimas.
 - **Cuentas:** sin contraseña. Cada uno elige su nombre; el link personal (Perfil) abre la misma cuenta en otro dispositivo.
 
