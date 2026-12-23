@@ -1,4 +1,5 @@
 import { openStore, isDemo, uid } from './store.js';
+import { pushConfig } from './config.js';
 import * as P from './planner.js';
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -79,9 +80,11 @@ const personalUrl = () => `${inviteUrl()}&yo=${encodeURIComponent(S.me)}`;
 async function start() {
   if (!house) return renderWelcome();
   S.store = await openStore(house);
+  S.store.registerHouse().catch(() => {});
   COLS.forEach((col) => S.store.subscribe(col, (rows) => {
     if (col === 'meta') S.meta = Object.fromEntries(rows.map((r) => [r.id, r]));
     else S[col] = rows;
+    if (!S.loaded.has(col) && col === 'members') setTimeout(refreshPush, 2000);
     S.loaded.add(col);
     if (['members', 'chores', 'meta'].includes(col)) schedulePlan();
     render();
@@ -183,7 +186,7 @@ function renderJoin() {
     setMe(id);
   };
 }
-function setMe(id) { S.me = id; localStorage.setItem('aseo:me:' + house, id); render(); schedulePlan(); }
+function setMe(id) { S.me = id; localStorage.setItem('aseo:me:' + house, id); render(); schedulePlan(); refreshPush(); }
 
 // ---------- Datos derivados ----------
 const live = () => S.chores.filter((c) => c.status !== 'cancelled');
@@ -346,6 +349,8 @@ function viewSettings() {
     <p class="muted small">Los cambios de frecuencia corren desde mañana y no tocan los turnos ya hechos.</p>
   </section>
 
+  ${notifCard()}
+
   <h2 class="sec">Sugerencias</h2>
   <section class="card">
     <p class="muted small">Anónimas. Cualquiera puede reaccionar o marcarlas como resueltas.</p>
@@ -374,10 +379,78 @@ function viewSettings() {
   <button class="block danger" data-act="logout">Salir en este dispositivo</button>`;
 }
 
+// ---------- Notificaciones ----------
+const pushReady = () => !isDemo && !!(pushConfig && pushConfig.workerUrl);
+const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent);
+const pushKey = () => 'aseo:push:' + house;
+const tz = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch { return 'UTC'; } };
+function b64uToBytes(s) { const b = atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)); return Uint8Array.from(b, (c) => c.charCodeAt(0)); }
+async function subId(endpoint) {
+  const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(endpoint));
+  return [...new Uint8Array(h)].slice(0, 12).map((x) => x.toString(16).padStart(2, '0')).join('');
+}
+async function saveSub(sub) {
+  const id = await subId(sub.endpoint);
+  await S.store.set('push', id, { member: S.me, sub: JSON.stringify(sub), tz: tz(), ts: Date.now() }, true);
+  localStorage.setItem(pushKey(), id);
+  return id;
+}
+// Al abrir la app, actualiza la suscripción (por si cambió la zona horaria o quién usa el teléfono).
+async function refreshPush() {
+  if (!S.me || !pushReady() || !pushSupported() || Notification.permission !== 'granted' || !localStorage.getItem(pushKey())) return;
+  try { const reg = await navigator.serviceWorker.ready; const sub = await reg.pushManager.getSubscription(); if (sub) await saveSub(sub); else localStorage.removeItem(pushKey()); } catch {}
+}
+async function pushSubscribe(btn) {
+  btn.disabled = true;
+  try {
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') { toast('Permiso denegado'); render(); return; }
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uToBytes(pushConfig.vapidPublicKey) });
+    await saveSub(sub);
+    await pushTest();
+  } catch (e) { console.error(e); toast('No se pudo activar en este dispositivo'); }
+  render();
+}
+async function pushUnsubscribe() {
+  try { const reg = await navigator.serviceWorker.ready; const sub = await reg.pushManager.getSubscription(); if (sub) await sub.unsubscribe(); } catch {}
+  const id = localStorage.getItem(pushKey()); if (id) await S.store.remove('push', id).catch(() => {});
+  localStorage.removeItem(pushKey()); toast('Notificaciones desactivadas'); render();
+}
+async function pushTest() {
+  const id = localStorage.getItem(pushKey()); if (!id) return;
+  try {
+    const r = await fetch(pushConfig.workerUrl + '/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ house, id }) });
+    const j = await r.json(); toast(j.ok ? 'Te enviamos una notificación de prueba' : 'La prueba no llegó al servidor');
+  } catch { toast('No se pudo contactar al servidor'); }
+}
+function notifCard() {
+  if (!pushReady()) return '';
+  let inner;
+  if (!pushSupported() || (isIOS() && !isStandalone())) {
+    inner = `<p class="small">Para recibir avisos, primero instala la app en tu pantalla de inicio${isIOS() ? ' (Safari → Compartir → "Agregar a inicio", iOS 16.4 o más nuevo)' : ''} y ábrela desde ahí.</p>`;
+  } else if (Notification.permission === 'denied') {
+    inner = '<p class="small">Bloqueaste las notificaciones. Actívalas en los ajustes del teléfono para esta app y vuelve aquí.</p>';
+  } else if (Notification.permission === 'granted' && localStorage.getItem(pushKey())) {
+    inner = `<p class="small">✅ Activadas en este dispositivo.</p>
+      <div class="btns"><button class="sm" data-act="push-test">Enviar prueba</button><button class="sm" data-act="push-off">Desactivar</button></div>`;
+  } else {
+    inner = '<button class="primary block" data-act="push-on">Activar notificaciones</button>';
+  }
+  return `<h2 class="sec">Notificaciones</h2><section class="card">
+    <p class="muted small">Te avisamos a las 10:00 (hora de tu teléfono) cuando te toca aseo, y cuando alguien marca que queda poco o falta un insumo.</p>
+    ${inner}</section>`;
+}
+
 // ---------- Acciones ----------
 async function setChore(id, data) { await S.store.set('chores', id, data); }
 // 'missing' se mantiene para compatibilidad con versiones anteriores de la app.
-async function setLevel(id, v) { await S.store.set('supplies', id, { level: v, missing: v !== 'ok' }); }
+async function setLevel(id, v) {
+  await S.store.set('supplies', id, { level: v, missing: v !== 'ok' });
+  if (v !== 'ok' && pushReady()) fetch(pushConfig.workerUrl + '/supply', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ house, supply: id, by: S.me }) }).catch(() => {});
+}
 
 function choreSheet(id) {
   const c = S.chores.find((x) => x.id === id); if (!c) return;
@@ -457,6 +530,9 @@ document.addEventListener('click', async (e) => {
     case 'accounts': accountsSheet(); break;
     case 'sup-open': supplySheet(id); break;
     case 'sup-level': await setLevel(id, b.dataset.v); closeSheet(); break;
+    case 'push-on': await pushSubscribe(b); break;
+    case 'push-off': await pushUnsubscribe(); break;
+    case 'push-test': await pushTest(); break;
     case 'emoji': await S.store.set('members', S.me, { emoji: b.dataset.v }); break;
     case 'chore': choreSheet(id); break;
     case 'day': { const cs = live().filter((c) => c.date === b.dataset.date);

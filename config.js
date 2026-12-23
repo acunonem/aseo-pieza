@@ -7,3 +7,10 @@ export const firebaseConfig = {
   messagingSenderId: '109320769287',
   appId: '1:109320769287:web:3fc4a1c77c3e2b6525ffa2',
 };
+
+// Notificaciones push. La clave pública VAPID no es secreta; la privada vive solo en el Worker de Cloudflare.
+// workerUrl: la dirección del Worker (ej. https://aseo-push.TU-SUBDOMINIO.workers.dev). Mientras sea null, no se ofrecen notificaciones.
+export const pushConfig = {
+  vapidPublicKey: 'BFNbvnwemvyE6fVBiWB77Ec7YgI0TI_udHRFhCFpGiZUtc65-_h3qYv0ut62UEKREJYcRz_mwKM-H-C1GGx2JDw',
+  workerUrl: null,
+};

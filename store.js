@@ -37,6 +37,7 @@ class LocalStore {
   async update(col, id, data) { await this.set(col, id, data, true); }
   async remove(col, id) { const db = this._db(); if (db[col]) delete db[col][id]; this._save(db, col); }
   async batch(ops) { for (const o of ops) await this.set(o.col, o.id, o.data, true); }
+  async registerHouse() {}
 }
 
 class FirebaseStore {
@@ -63,6 +64,8 @@ class FirebaseStore {
   // update reemplaza campos completos (incluidos mapas), a diferencia de set con merge.
   async update(col, id, data) { await this.fs.updateDoc(this._doc(col, id), data); }
   async remove(col, id) { await this.fs.deleteDoc(this._doc(col, id)); }
+  // Registro de piezas para que el emisor de notificaciones sepa cuáles revisar.
+  async registerHouse() { await this.fs.setDoc(this.fs.doc(this.db, 'houses', 'registry', 'houses', this.base[1]), { ts: Date.now() }, { merge: true }); }
   async batch(ops) {
     for (let i = 0; i < ops.length; i += 400) {
       const b = this.fs.writeBatch(this.db);
